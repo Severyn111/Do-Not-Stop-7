@@ -266,7 +266,7 @@
 
   <div class="card">
     <div class="label">Play safely</div>
-    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. A recent GPS fix is enough to start; the monster and escape check pause until accuracy improves to 25 m or better. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
+    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. Gameplay checks run with GPS accuracy up to 100 m, but distances and win/caught results may be wrong when accuracy is poor. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
   </div>
 
   <button id="prepare-run-btn" class="btn btn-primary" style="padding:16px; font-size:16px;">Generate &amp; Start Run</button>
@@ -286,6 +286,8 @@
     document.getElementById('quick-start-btn').disabled = true;
     return;
   }
+
+  const MAX_PLAYABLE_GPS_ACCURACY = 100;
 
   const state = {
     apiKey: '',
@@ -639,19 +641,26 @@
         const previousAccuracy = state.gpsAccuracy;
         state.gpsAccuracy = accuracy;
         state.lastGPSFixAt = Date.now();
-        state.gpsReliable = accuracy <= 25;
+        const gpsPrecise = accuracy <= 25;
+        state.gpsReliable = accuracy <= MAX_PLAYABLE_GPS_ACCURACY;
 
         // Avoid letting low-confidence GPS jitter override the compass heading.
-        if (state.playerPos && state.gpsReliable && previousAccuracy <= 25 &&
+        if (state.playerPos && gpsPrecise && previousAccuracy <= 25 &&
             haversine(state.playerPos, newPos) > Math.max(2.5, (accuracy + previousAccuracy) / 2)) {
           setTargetHeading(bearingBetween(state.playerPos, newPos));
         }
 
         state.playerPos = newPos;
-        el.gpsBadge.textContent = state.gpsReliable
+        el.gpsBadge.textContent = gpsPrecise
           ? `GPS ±${Math.round(accuracy)}m`
-          : `GPS WEAK ±${Math.round(accuracy)}m`;
-        el.gpsBadge.className = state.gpsReliable ? "badge badge-ok" : "badge badge-out";
+          : state.gpsReliable
+            ? `GPS APPROX ±${Math.round(accuracy)}m`
+            : `GPS WEAK ±${Math.round(accuracy)}m`;
+        el.gpsBadge.className = gpsPrecise
+          ? "badge badge-ok"
+          : state.gpsReliable
+            ? "badge badge-in"
+            : "badge badge-out";
 
         if (!layers.playerMarker) {
           layers.playerMarker = L.marker(state.playerPos, { icon: createPlayerArrowIcon(), zIndexOffset: 900 }).addTo(map);
