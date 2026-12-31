@@ -266,7 +266,7 @@
 
   <div class="card">
     <div class="label">Play safely</div>
-    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
+    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. A recent GPS fix is enough to start; the monster and escape check pause until accuracy improves to 25 m or better. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
   </div>
 
   <button id="prepare-run-btn" class="btn btn-primary" style="padding:16px; font-size:16px;">Generate &amp; Start Run</button>
@@ -303,6 +303,9 @@
     exitPos: null,
     isIndoors: null,
     gpsReliable: false,
+    gpsAccuracy: null,
+    lastGPSFixAt: 0,
+    starting: false,
     lastIndoorCheck: 0,
     scanInFlight: false,
     lastScanError: '',
@@ -566,7 +569,12 @@
   }
 
   function updateProximityCallout(dist, force = false) {
-    if (state.isIndoors !== false || !state.gpsReliable || performance.now() - state.lastIndoorCheck > 12000) {
+    if (!hasReliableGPS()) {
+      el.callout.textContent = "GPS WEAK - MONSTER PAUSED";
+      el.callout.className = "paused";
+      return;
+    }
+    if (state.isIndoors !== false || performance.now() - state.lastIndoorCheck > 12000) {
       el.callout.textContent = state.isIndoors === true
         ? "INDOORS - MONSTER PAUSED"
         : "CHECKING SAFETY - MONSTER PAUSED";
@@ -599,6 +607,14 @@
     }
   }
 
+  function hasReliableGPS() {
+    return state.gpsReliable && Date.now() - state.lastGPSFixAt <= 15000;
+  }
+
+  function hasRecentGPSFix() {
+    return !!state.playerPos && Date.now() - state.lastGPSFixAt <= 60000;
+  }
+
   // GPS Tracking
   function initGPS() {
     if (!navigator.geolocation) {
@@ -609,19 +625,32 @@
       pos => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
+        const accuracy = pos.coords.accuracy;
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+            !Number.isFinite(lng) || lng < -180 || lng > 180 ||
+            !Number.isFinite(accuracy) || accuracy < 0) {
+          state.gpsReliable = false;
+          el.gpsBadge.textContent = "GPS INVALID";
+          el.gpsBadge.className = "badge badge-out";
+          return;
+        }
         const newPos = [lat, lng];
         const firstFix = !state.playerPos;
-        state.gpsReliable = Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy <= 25;
+        const previousAccuracy = state.gpsAccuracy;
+        state.gpsAccuracy = accuracy;
+        state.lastGPSFixAt = Date.now();
+        state.gpsReliable = accuracy <= 25;
 
-        // Only override compass heading with GPS movement bearing if moving fast (> 2.5m jump)
-        if (state.playerPos && haversine(state.playerPos, newPos) > 2.5) {
+        // Avoid letting low-confidence GPS jitter override the compass heading.
+        if (state.playerPos && state.gpsReliable && previousAccuracy <= 25 &&
+            haversine(state.playerPos, newPos) > Math.max(2.5, (accuracy + previousAccuracy) / 2)) {
           setTargetHeading(bearingBetween(state.playerPos, newPos));
         }
 
         state.playerPos = newPos;
         el.gpsBadge.textContent = state.gpsReliable
-          ? `GPS ±${Math.round(pos.coords.accuracy)}m`
-          : `GPS WEAK ±${Math.round(pos.coords.accuracy)}m`;
+          ? `GPS ±${Math.round(accuracy)}m`
+          : `GPS WEAK ±${Math.round(accuracy)}m`;
         el.gpsBadge.className = state.gpsReliable ? "badge badge-ok" : "badge badge-out";
 
         if (!layers.playerMarker) {
@@ -640,7 +669,7 @@
         el.gpsBadge.textContent = "GPS UNAVAILABLE";
         el.gpsBadge.className = "badge badge-out";
       },
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
     );
   }
 
@@ -1091,7 +1120,7 @@
       const distToExit = haversine(state.playerPos, state.exitPos);
       const distToMonster = haversine(state.playerPos, state.monsterPos);
 
-      const safetyConfirmed = state.isIndoors === false && state.gpsReliable &&
+      const safetyConfirmed = state.isIndoors === false && hasReliableGPS() &&
         performance.now() - state.lastIndoorCheck <= 12000;
       el.winBtn.style.display = safetyConfirmed && distToExit <= 10 ? 'flex' : 'none';
 
@@ -1135,6 +1164,8 @@
   }
 
   async function startRunFlow() {
+    if (state.starting || state.running) return;
+    state.starting = true;
     state.apiKey = el.apiKey.value.trim();
     state.model = el.modelSelect.value;
     state.radius = Math.min(2000, Math.max(20, parseFloat(el.radiusInput.value) || 100));
@@ -1143,7 +1174,7 @@
     el.quickStartBtn.disabled = true;
     el.callout.className = "safe";
     try {
-      if (!state.playerPos || !state.gpsReliable) throw new Error("Waiting for an accurate GPS fix (25 m or better).");
+      if (!hasRecentGPSFix()) throw new Error("Waiting for a recent GPS location fix. GPS accuracy does not need to be perfect to start.");
       if (!state.apiKey) throw new Error("Paste your Google AI Studio API key in Setup to enable the safety check.");
       if (!state.cameraReady) await initCamera();
       if (!state.cameraReady) throw new Error("Allow camera access before starting.");
@@ -1206,6 +1237,7 @@
       el.setupModal.classList.remove('hidden');
       map.invalidateSize();
     } finally {
+      state.starting = false;
       el.prepareBtn.disabled = false;
       el.quickStartBtn.disabled = false;
     }
